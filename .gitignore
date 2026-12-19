@@ -1,0 +1,93 @@
+# =====================================
+# Python
+# =====================================
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+*.egg
+*.egg-info/
+.eggs/
+build/
+dist/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# =====================================
+# Python Virtual Environments
+# =====================================
+.venv/
+venv/
+env/
+ENV/
+
+# =====================================
+# Environment Variables and Secrets
+# =====================================
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+*.crt
+*.secret
+secrets/
+credentials/
+signing.key
+
+# =====================================
+# Logs and Runtime Files
+# =====================================
+*.log
+logs/
+*.pid
+*.pid.lock
+tmp/
+temp/
+*.tmp
+
+# =====================================
+# IDE and Editor Files
+# =====================================
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# =====================================
+# Operating System Files
+# =====================================
+.DS_Store
+Thumbs.db
+
+# =====================================
+# Local Docker Files
+# =====================================
+docker-compose.override.yml
+compose.override.yaml
+.docker/
+
+# =====================================
+# Terraform (if used later)
+# =====================================
+.terraform/
+*.tfstate
+*.tfstate.*
+crash.log
+*.tfvars
+*.tfvars.json
+
+# =====================================
+# Local Test Artifacts
+# =====================================
+.tox/
+.nox/
+.cache/
+coverage.xml
+junit.xml
