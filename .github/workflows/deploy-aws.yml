@@ -1,0 +1,134 @@
+name: ShopNest AWS CI/CD
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  id-token: write
+  contents: read
+
+concurrency:
+  group: shopnest-aws-deployment
+  cancel-in-progress: false
+
+env:
+  AWS_REGION: us-west-2
+  ECR_REPOSITORY: retail-portal
+  ECS_CLUSTER: retail-portal-cluster
+  ECS_SERVICE: retail-portal-service
+  ECS_TASK_FAMILY: retail-portal-task
+  CONTAINER_NAME: app
+  HEALTH_URL: http://retail-portal-alb-958019899.us-west-2.elb.amazonaws.com/health
+
+jobs:
+  deploy:
+    name: Build and Deploy ShopNest
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Configure AWS Credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Login to Amazon ECR
+        id: login-ecr
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - name: Build and Push Docker Image
+        id: build-image
+        env:
+          ECR_REGISTRY: ${{ steps.login-ecr.outputs.registry }}
+          IMAGE_TAG: ${{ github.sha }}
+        run: |
+          IMAGE_URI="$ECR_REGISTRY/$ECR_REPOSITORY:$IMAGE_TAG"
+
+          docker build \
+            --platform linux/amd64 \
+            --build-arg GIT_SHA="$IMAGE_TAG" \
+            -t "$IMAGE_URI" .
+
+          docker push "$IMAGE_URI"
+
+          echo "image=$IMAGE_URI" >> "$GITHUB_OUTPUT"
+
+      - name: Download ECS Task Definition
+        run: |
+          aws ecs describe-task-definition \
+            --task-definition "$ECS_TASK_FAMILY" \
+            --query taskDefinition \
+            --output json > task-definition.json
+
+      - name: Update Task Definition Image
+        env:
+          IMAGE_URI: ${{ steps.build-image.outputs.image }}
+        run: |
+          jq \
+            --arg IMAGE "$IMAGE_URI" \
+            --arg NAME "$CONTAINER_NAME" \
+            '
+            .containerDefinitions |= map(
+              if .name == $NAME
+              then .image = $IMAGE
+              else .
+              end
+            )
+            |
+            del(
+              .taskDefinitionArn,
+              .revision,
+              .status,
+              .requiresAttributes,
+              .compatibilities,
+              .registeredAt,
+              .registeredBy,
+              .deregisteredAt
+            )
+            ' task-definition.json > updated-task-definition.json
+
+      - name: Register New Task Definition
+        id: register-task
+        run: |
+          TASK_ARN=$(aws ecs register-task-definition \
+            --cli-input-json file://updated-task-definition.json \
+            --query 'taskDefinition.taskDefinitionArn' \
+            --output text)
+
+          echo "task_arn=$TASK_ARN" >> "$GITHUB_OUTPUT"
+
+      - name: Deploy to ECS
+        env:
+          TASK_ARN: ${{ steps.register-task.outputs.task_arn }}
+        run: |
+          aws ecs update-service \
+            --cluster "$ECS_CLUSTER" \
+            --service "$ECS_SERVICE" \
+            --task-definition "$TASK_ARN"
+
+      - name: Wait for ECS Deployment
+        run: |
+          aws ecs wait services-stable \
+            --cluster "$ECS_CLUSTER" \
+            --services "$ECS_SERVICE"
+
+      - name: Verify Application Health
+        run: |
+          curl --fail \
+            --show-error \
+            --retry 5 \
+            --retry-delay 10 \
+            --retry-all-errors \
+            "$HEALTH_URL"
+
+      - name: Deployment Summary
+        if: success()
+        run: |
+          echo "ShopNest deployment completed successfully."
+          echo "Image: ${{ steps.build-image.outputs.image }}"
