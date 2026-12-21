@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - main
+
   workflow_dispatch:
 
 permissions:
@@ -29,8 +30,39 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
+
+      # ==========================================
+      # STEP 1: CHECKOUT GITHUB REPOSITORY
+      # ==========================================
+
       - name: Checkout Repository
         uses: actions/checkout@v4
+
+      # ==========================================
+      # STEP 2: DEBUG GITHUB OIDC CLAIMS
+      # ==========================================
+
+      - name: Debug GitHub OIDC Claims
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const token = await core.getIDToken('sts.amazonaws.com');
+
+            const payload = JSON.parse(
+              Buffer.from(
+                token.split('.')[1],
+                'base64url'
+              ).toString('utf8')
+            );
+
+            core.info(`OIDC subject: ${payload.sub}`);
+            core.info(`OIDC audience: ${payload.aud}`);
+            core.info(`Repository: ${payload.repository}`);
+            core.info(`Branch: ${payload.ref}`);
+
+      # ==========================================
+      # STEP 3: CONFIGURE AWS CREDENTIALS
+      # ==========================================
 
       - name: Configure AWS Credentials
         uses: aws-actions/configure-aws-credentials@v4
@@ -38,26 +70,57 @@ jobs:
           role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
           aws-region: ${{ env.AWS_REGION }}
 
+      # ==========================================
+      # STEP 4: LOGIN TO AMAZON ECR
+      # ==========================================
+
       - name: Login to Amazon ECR
         id: login-ecr
         uses: aws-actions/amazon-ecr-login@v2
 
+      # ==========================================
+      # STEP 5: BUILD AND PUSH DOCKER IMAGE
+      # ==========================================
+
       - name: Build and Push Docker Image
         id: build-image
+
         env:
           ECR_REGISTRY: ${{ steps.login-ecr.outputs.registry }}
           IMAGE_TAG: ${{ github.sha }}
+
         run: |
           IMAGE_URI="$ECR_REGISTRY/$ECR_REPOSITORY:$IMAGE_TAG"
 
-          docker build \
-            --platform linux/amd64 \
-            --build-arg GIT_SHA="$IMAGE_TAG" \
-            -t "$IMAGE_URI" .
+          echo "Checking whether image already exists in ECR..."
 
-          docker push "$IMAGE_URI"
+          if aws ecr describe-images \
+            --repository-name "$ECR_REPOSITORY" \
+            --image-ids imageTag="$IMAGE_TAG" \
+            --region "$AWS_REGION" >/dev/null 2>&1; then
+
+            echo "Image already exists. Skipping build and push."
+
+          else
+
+            echo "Building Docker image..."
+
+            docker build \
+              --platform linux/amd64 \
+              --build-arg GIT_SHA="$IMAGE_TAG" \
+              -t "$IMAGE_URI" .
+
+            echo "Pushing Docker image..."
+
+            docker push "$IMAGE_URI"
+
+          fi
 
           echo "image=$IMAGE_URI" >> "$GITHUB_OUTPUT"
+
+      # ==========================================
+      # STEP 6: DOWNLOAD ECS TASK DEFINITION
+      # ==========================================
 
       - name: Download ECS Task Definition
         run: |
@@ -66,9 +129,15 @@ jobs:
             --query taskDefinition \
             --output json > task-definition.json
 
+      # ==========================================
+      # STEP 7: UPDATE CONTAINER IMAGE
+      # ==========================================
+
       - name: Update Task Definition Image
+
         env:
           IMAGE_URI: ${{ steps.build-image.outputs.image }}
+
         run: |
           jq \
             --arg IMAGE "$IMAGE_URI" \
@@ -93,8 +162,13 @@ jobs:
             )
             ' task-definition.json > updated-task-definition.json
 
+      # ==========================================
+      # STEP 8: REGISTER NEW TASK DEFINITION
+      # ==========================================
+
       - name: Register New Task Definition
         id: register-task
+
         run: |
           TASK_ARN=$(aws ecs register-task-definition \
             --cli-input-json file://updated-task-definition.json \
@@ -103,22 +177,38 @@ jobs:
 
           echo "task_arn=$TASK_ARN" >> "$GITHUB_OUTPUT"
 
+      # ==========================================
+      # STEP 9: DEPLOY TO ECS FARGATE
+      # ==========================================
+
       - name: Deploy to ECS
+
         env:
           TASK_ARN: ${{ steps.register-task.outputs.task_arn }}
+
         run: |
           aws ecs update-service \
             --cluster "$ECS_CLUSTER" \
             --service "$ECS_SERVICE" \
             --task-definition "$TASK_ARN"
 
+      # ==========================================
+      # STEP 10: WAIT FOR ECS DEPLOYMENT
+      # ==========================================
+
       - name: Wait for ECS Deployment
+
         run: |
           aws ecs wait services-stable \
             --cluster "$ECS_CLUSTER" \
             --services "$ECS_SERVICE"
 
+      # ==========================================
+      # STEP 11: VERIFY APPLICATION HEALTH
+      # ==========================================
+
       - name: Verify Application Health
+
         run: |
           curl --fail \
             --show-error \
@@ -127,8 +217,18 @@ jobs:
             --retry-all-errors \
             "$HEALTH_URL"
 
+      # ==========================================
+      # STEP 12: DEPLOYMENT SUMMARY
+      # ==========================================
+
       - name: Deployment Summary
         if: success()
+
         run: |
-          echo "ShopNest deployment completed successfully."
-          echo "Image: ${{ steps.build-image.outputs.image }}"
+          echo "=================================="
+          echo "ShopNest Deployment Successful"
+          echo "=================================="
+          echo "AWS Region: $AWS_REGION"
+          echo "ECS Cluster: $ECS_CLUSTER"
+          echo "ECS Service: $ECS_SERVICE"
+          echo "Docker Image: ${{ steps.build-image.outputs.image }}"
