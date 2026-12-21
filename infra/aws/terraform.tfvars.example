@@ -1,0 +1,6 @@
+aws_region = "us-west-2"
+project_name = "cap01-shopnest"
+github_owner = "tamilarasu7"
+github_repo = "cap01-shopnest"
+image_tag = "v1"
+# certificate_arn = "arn:aws:acm:ap-south-1:ACCOUNT_ID:certificate/CERT_ID"

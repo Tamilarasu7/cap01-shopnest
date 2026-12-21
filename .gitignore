@@ -16,6 +16,13 @@ dist/
 .coverage
 htmlcov/
 
+signing.key
+**/*.tfstate
+**/*.tfstate.*
+**/*.tfvars
+**/.terraform/
+.env
+.env.*
 # =====================================
 # Python Virtual Environments
 # =====================================
